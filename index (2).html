@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>KAREN OS v5.0 — Stark Spider-Suit HUD</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+
+    :root {
+      --hud-main: #00f0ff;
+      --hud-alert: #ff3b5c;
+      --hud-bg: rgba(2, 16, 32, 0.78);
+    }
+
+    body.combat-mode {
+      --hud-main: #ff3b5c;
+      --hud-alert: #ffae00;
+      --hud-bg: rgba(28, 4, 10, 0.82);
+    }
+
+    body {
+      background: #020813;
+      color: var(--hud-main);
+      font-family: 'Courier New', Courier, monospace;
+      overflow: hidden;
+      height: 100dvh;
+      width: 100vw;
+      position: relative;
+    }
+
+    #video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 1;
+      transition: transform 0.25s ease, filter 0.25s ease;
+    }
+
+    #video.vision-night {
+      filter: brightness(1.35) contrast(1.25) hue-rotate(85deg) saturate(2.2);
+    }
+
+    #video.vision-thermal {
+      filter: contrast(1.6) saturate(3.2) hue-rotate(-45deg) invert(0.15);
+    }
+
+    #hudCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .hud-overlay {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at center, transparent 52%, rgba(0, 14, 28, 0.8) 100%),
+        repeating-linear-gradient(0deg, rgba(0, 240, 255, 0.03) 0px, rgba(0, 240, 255, 0.03) 1px, transparent 1px, transparent 3px);
+    }
+
+    /* Top Bar */
+    .top-bar {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      z-index: 4;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--hud-bg);
+      border: 1px solid var(--hud-main);
+      border-left: 4px solid var(--hud-main);
+      padding: 6px 10px;
+      font-size: 10px;
+      letter-spacing: 0.8px;
+    }
+
+    .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #00ff88;
+      box-shadow: 0 0 8px #00ff88;
+      margin-right: 5px;
+    }
+
+    /* Karen Dialogue */
+    .karen-box {
+      position: absolute;
+      top: 48px;
+      left: 10px;
+      right: 10px;
+      z-index: 4;
+      background: var(--hud-bg);
+      border: 1px solid rgba(0, 240, 255, 0.4);
+      padding: 7px 10px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      color: #e6fcff;
+    }
+
+    .karen-tag {
+      color: var(--hud-alert);
+      font-weight: bold;
+      margin-right: 5px;
+    }
+
+    /* Radar Minimap (Top-Right below header) */
+    #radarCanvas {
+      position: absolute;
+      top: 96px;
+      right: 10px;
+      width: 84px;
+      height: 84px;
+      border-radius: 50%;
+      border: 1.5px solid var(--hud-main);
+      background: rgba(2, 16, 32, 0.75);
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    /* Web Shooter & Mode Strip */
+    .mode-strip {
+      position: absolute;
+      bottom: 66px;
+      left: 10px;
+      right: 10px;
+      z-index: 5;
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+
+    .chip {
+      flex: 0 0 auto;
+      background: var(--hud-bg);
+      border: 1px solid rgba(0, 240, 255, 0.5);
+      color: var(--hud-main);
+      padding: 5px 8px;
+      font-size: 10px;
+      font-family: inherit;
+      border-radius: 3px;
+    }
+
+    .chip.active {
+      background: var(--hud-main);
+      color: #020813;
+      font-weight: bold;
+    }
+
+    /* Main Action Buttons */
+    .controls {
+      position: absolute;
+      bottom: 14px;
+      left: 10px;
+      right: 10px;
+      z-index: 5;
+      display: flex;
+      gap: 6px;
+    }
+
+    button.main-btn {
+      flex: 1;
+      background: var(--hud-bg);
+      color: var(--hud-main);
+      border: 1px solid var(--hud-main);
+      padding: 10px 6px;
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: bold;
+      border-radius: 4px;
+    }
+
+    button.main-btn.danger {
+      border-color: var(--hud-alert);
+      color: var(--hud-alert);
+    }
+
+    /* Boot Screen */
+    #bootScreen {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      background: radial-gradient(circle at center, #082240 0%, #020813 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+    }
+
+    .ring {
+      width: 100px;
+      height: 100px;
+      border: 3px solid #00f0ff;
+      border-top-color: #ff3b5c;
+      border-radius: 50%;
+      animation: spin 2.5s linear infinite;
+      margin-bottom: 18px;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    #startBtn {
+      margin-top: 18px;
+      padding: 12px 24px;
+      background: rgba(0, 240, 255, 0.16);
+      border: 2px solid #00f0ff;
+      color: #00f0ff;
+      font-family: inherit;
+      font-weight: bold;
+      letter-spacing: 1.5px;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="bootScreen">
+    <div class="ring"></div>
+    <h2>KAREN OS v5.0</h2>
+    <p id="bootMsg" style="font-size:12px; color:#9ce6f2; margin-top:8px;">Loading neural vision & Stark protocols...</p>
+    <button id="startBtn" disabled>BOOT SUIT HUD</button>
+  </div>
+
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="hudCanvas"></canvas>
+  <canvas id="radarCanvas" width="168" height="168"></canvas>
+  <div class="hud-overlay"></div>
+
+  <div class="top-bar">
+    <div><span class="dot"></span><span id="protoLabel">PROTO: TRAINING WHEELS</span></div>
+    <div id="webLabel">WEB: STANDARD (1/576)</div>
+    <div id="zoomLabel">ZOOM: 1.0x</div>
+  </div>
+
+  <div class="karen-box">
+    <span class="karen-tag">KAREN:</span>
+    <span id="karenMsg">Awaiting suit initialization.</span>
+  </div>
+
+  <div class="mode-strip">
+    <button class="chip active" id="webStandard">STD WEB</button>
+    <button class="chip" id="webTaser">TASER WEB</button>
+    <button class="chip" id="webSplit">SPLITTER</button>
+    <button class="chip" id="webGrenade">WEB GRENADE</button>
+    <button class="chip" id="visionBtn">OPTIC: NORM</button>
+    <button class="chip" id="zoomBtn">ZOOM 1x</button>
+  </div>
+
+  <div class="controls">
+    <button class="main-btn" id="scanBtn">SCAN</button>
+    <button class="main-btn danger" id="voiceBtn">VOICE CMD</button>
+    <button class="main-btn" id="overrideBtn">UNLOCK PROTO</button>
+    <button class="main-btn" id="camBtn">FLIP CAM</button>
+  </div>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('hudCanvas');
+    const ctx = canvas.getContext('2d');
+    const radar = document.getElementById('radarCanvas');
+    const rctx = radar.getContext('2d');
+
+    const bootScreen = document.getElementById('bootScreen');
+    const bootMsg = document.getElementById('bootMsg');
+    const startBtn = document.getElementById('startBtn');
+    const karenMsg = document.getElementById('karenMsg');
+    const protoLabel = document.getElementById('protoLabel');
+    const webLabel = document.getElementById('webLabel');
+    const zoomLabel = document.getElementById('zoomLabel');
+
+    let model = null;
+    let detections = [];
+    let stream = null;
+    let frontCam = false;
+    let trainingWheelsOn = true;
+    let visionMode = 0; // 0: normal, 1: night, 2: thermal
+    let zoomLevel = 1; // 1, 1.5, 2
+    let radarSweep = 0;
+
+    const webModes = {
+      webStandard: { name: 'STANDARD (1/576)', spoken: 'Standard web shooter selected.' },
+      webTaser: { name: 'TASER WEB (114/576)', spoken: 'Taser web armed. Non-lethal shock ready.' },
+      webSplit: { name: 'SPLITTER WEB (248/576)', spoken: 'Splitter web selected for multiple targets.' },
+      webGrenade: { name: 'WEB GRENADE (412/576)', spoken: 'Web grenade loaded. Area containment ready.' }
+    };
+
+    cocoSsd.load({ base: 'lite_mobilenet_v2' }).then(m => {
+      model = m;
+      bootMsg.textContent = "Systems online. Tap below to engage HUD.";
+      startBtn.disabled = false;
+    }).catch(() => {
+      bootMsg.textContent = "Model load failed. Check internet connection.";
+    });
+
+    function speak(text) {
+      karenMsg.textContent = text;
+      if (!('speechSynthesis' in window)) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      const voices = window.speechSynthesis.getVoices();
+      const fv = voices.find(v => v.lang.includes('en') && /female|samantha|zira|victoria/i.test(v.name))
+              || voices.find(v => v.lang.includes('en'));
+      if (fv) u.voice = fv;
+      u.pitch = trainingWheelsOn ? 1.12 : 0.96;
+      u.rate = 1.02;
+      window.speechSynthesis.speak(u);
+    }
+
+    async function initCamera() {
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: frontCam ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+      video.srcObject = stream;
+      await video.play();
+      resize();
+      loop();
+    }
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+
+    function applyVideoTransforms() {
+      video.classList.remove('vision-night', 'vision-thermal');
+      if (visionMode === 1) video.classList.add('vision-night');
+      if (visionMode === 2) video.classList.add('vision-thermal');
+      const mirror = frontCam ? 'scaleX(-1)' : 'scaleX(1)';
+      video.style.transform = `${mirror} scale(${zoomLevel})`;
+    }
+
+    async function loop() {
+      if (video.readyState === 4 && model) {
+        const preds = await model.detect(video);
+        detections = preds.filter(p => p.score > 0.5);
+      }
+      drawScene();
+      drawRadar();
+      requestAnimationFrame(loop);
+    }
+
+    function drawScene() {
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      if (!video.videoWidth || !video.videoHeight) return;
+
+      const scale = Math.max(w / video.videoWidth, h / video.videoHeight) * zoomLevel;
+      const offsetX = (w - video.videoWidth * scale) / 2;
+      const offsetY = (h - video.videoHeight * scale) / 2;
+
+      const mainColor = trainingWheelsOn ? '#00f0ff' : '#ff3b5c';
+      const personColor = trainingWheelsOn ? '#ff3b5c' : '#ffae00';
+
+      detections.forEach((d, i) => {
+        let [bx, by, bw, bh] = d.bbox;
+        let x = bx * scale + offsetX;
+        let y = by * scale + offsetY;
+        const width = bw * scale;
+        const height = bh * scale;
+
+        if (frontCam) x = w - x - width;
+
+        const color = d.class === 'person' ? personColor : mainColor;
+        const conf = Math.round(d.score * 100);
+        const dist = Math.max(1, Math.round((h / Math.max(height, 1)) * 1.7));
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        const c = Math.min(20, width * 0.25, height * 0.25);
+
+        ctx.beginPath();
+        ctx.moveTo(x, y + c); ctx.lineTo(x, y); ctx.lineTo(x + c, y);
+        ctx.moveTo(x + width - c, y); ctx.lineTo(x + width, y); ctx.lineTo(x + width, y + c);
+        ctx.moveTo(x + width, y + height - c); ctx.lineTo(x + width, y + height); ctx.lineTo(x + width - c, y + height);
+        ctx.moveTo(x + c, y + height); ctx.lineTo(x, y + height); ctx.lineTo(x, y + height - c);
+        ctx.stroke();
+
+        const tag = `T-0${i + 1} ${d.class.toUpperCase()} ${conf}% ~${dist}m`;
+        ctx.font = 'bold 11px Courier New';
+        const tw = ctx.measureText(tag).width;
+        ctx.fillStyle = 'rgba(2, 12, 24, 0.85)';
+        ctx.fillRect(x, Math.max(4, y - 18), tw + 8, 16);
+        ctx.fillStyle = color;
+        ctx.fillText(tag, x + 4, Math.max(15, y - 6));
+      });
+    }
+
+    function drawRadar() {
+      const size = radar.width;
+      const r = size / 2 - 6;
+      const cx = size / 2, cy = size / 2;
+      rctx.clearRect(0, 0, size, size);
+
+      const mainColor = trainingWheelsOn ? '#00f0ff' : '#ff3b5c';
+      rctx.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+      rctx.lineWidth = 1.5;
+      rctx.beginPath();
+      rctx.arc(cx, cy, r, 0, Math.PI * 2);
+      rctx.arc(cx, cy, r * 0.55, 0, Math.PI * 2);
+      rctx.stroke();
+
+      radarSweep += 0.05;
+      rctx.strokeStyle = mainColor;
+      rctx.beginPath();
+      rctx.moveTo(cx, cy);
+      rctx.lineTo(cx + Math.cos(radarSweep) * r, cy + Math.sin(radarSweep) * r);
+      rctx.stroke();
+
+      detections.slice(0, 8).forEach((d, idx) => {
+        const normX = ((d.bbox[0] + d.bbox[2] / 2) / (video.videoWidth || 640)) - 0.5;
+        const normY = ((d.bbox[1] + d.bbox[3] / 2) / (video.videoHeight || 480)) - 0.5;
+        const px = cx + normX * r * 1.5;
+        const py = cy + normY * r * 1.5;
+        rctx.fillStyle = d.class === 'person' ? '#ff3b5c' : '#00ff88';
+        rctx.beginPath();
+        rctx.arc(px, py, 4, 0, Math.PI * 2);
+        rctx.fill();
+      });
+    }
+
+    function reportScan() {
+      if (!detections.length) {
+        speak("Optical scan complete. No targets detected.");
+        return;
+      }
+      const map = {};
+      detections.forEach(d => map[d.class] = (map[d.class] || 0) + 1);
+      const list = Object.entries(map).map(([k, v]) => `${v} ${k}${v > 1 ? 's' : ''}`).join(', ');
+      speak(`Detected ${list} ahead.`);
+    }
+
+    // Web mode chips
+    ['webStandard', 'webTaser', 'webSplit', 'webGrenade'].forEach(id => {
+      document.getElementById(id).addEventListener('click', () => {
+        document.querySelectorAll('.chip').forEach(c => {
+          if (c.id.startsWith('web')) c.classList.remove('active');
+        });
+        document.getElementById(id).classList.add('active');
+        webLabel.textContent = `WEB: ${webModes[id].name}`;
+        speak(webModes[id].spoken);
+      });
+    });
+
+    document.getElementById('visionBtn').addEventListener('click', (e) => {
+      visionMode = (visionMode + 1) % 3;
+      const labels = ['OPTIC: NORM', 'OPTIC: NIGHT', 'OPTIC: THERM'];
+      const spoken = ['Normal optical vision restored.', 'Night vision enhanced.', 'Thermal spectrum active.'];
+      e.target.textContent = labels[visionMode];
+      applyVideoTransforms();
+      speak(spoken[visionMode]);
+    });
+
+    document.getElementById('zoomBtn').addEventListener('click', (e) => {
+      zoomLevel = zoomLevel === 1 ? 1.5 : (zoomLevel === 1.5 ? 2 : 1);
+      e.target.textContent = `ZOOM ${zoomLevel}x`;
+      zoomLabel.textContent = `ZOOM: ${zoomLevel.toFixed(1)}x`;
+      applyVideoTransforms();
+      speak(`Lens zoom set to ${zoomLevel}x.`);
+    });
+
+    document.getElementById('overrideBtn').addEventListener('click', (e) => {
+      trainingWheelsOn = !trainingWheelsOn;
+      document.body.classList.toggle('combat-mode', !trainingWheelsOn);
+      if (!trainingWheelsOn) {
+        protoLabel.textContent = 'PROTO: OVERRIDDEN';
+        e.target.textContent = 'LOCK PROTO';
+        speak("Training Wheels Protocol deactivated. Enhanced tactical HUD engaged.");
+      } else {
+        protoLabel.textContent = 'PROTO: TRAINING WHEELS';
+        e.target.textContent = 'UNLOCK PROTO';
+        speak("Training Wheels Protocol restored.");
+      }
+    });
+
+    document.getElementById('scanBtn').addEventListener('click', reportScan);
+
+    document.getElementById('camBtn').addEventListener('click', () => {
+      frontCam = !frontCam;
+      applyVideoTransforms();
+      initCamera();
+      speak("Switching optical sensor.");
+    });
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = SR ? new SR() : null;
+    if (rec) {
+      rec.lang = 'en-US';
+      rec.onresult = (ev) => {
+        const cmd = ev.results[0][0].transcript.toLowerCase();
+        if (cmd.includes('training wheels') || cmd.includes('override')) {
+          document.getElementById('overrideBtn').click();
+        } else if (cmd.includes('night')) {
+          visionMode = 1; applyVideoTransforms(); speak("Night vision active.");
+        } else if (cmd.includes('thermal')) {
+          visionMode = 2; applyVideoTransforms(); speak("Thermal mode active.");
+        } else {
+          reportScan();
+        }
+      };
+    }
+
+    document.getElementById('voiceBtn').addEventListener('click', () => {
+      if (rec) {
+        speak("Listening.");
+        setTimeout(() => rec.start(), 600);
+      } else {
+        reportScan();
+      }
+    });
+
+    startBtn.addEventListener('click', () => {
+      bootScreen.style.display = 'none';
+      applyVideoTransforms();
+      initCamera();
+      speak("Karen online. Training Wheels Protocol is active.");
+    });
+  </script>
+</body>
+</html>
